@@ -1,0 +1,6 @@
+data/raw/
+data/*.backup-*.json
+data/admin_token.txt
+__pycache__/
+*.pyc
+*.tmp
