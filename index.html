@@ -1339,7 +1339,18 @@ function restoreChat(){
   _restoringChat=true;
   try{
     if(data.mode==="答疑"||data.mode==="辅导")mode=data.mode;
-    if(Array.isArray(data.chatHistory))chatHistory.push(...data.chatHistory.slice(-40));
+    if(Array.isArray(data.chatHistory)){
+      // 清理旧版遗留：重复 push 的连续 user、以及没有 assistant 回答的孤立 user
+      const hs=data.chatHistory.slice(-40).filter(m=>m&&(m.role==="user"||m.role==="assistant")&&typeof m.content==="string");
+      const clean=[];
+      for(const m of hs){
+        const prev=clean[clean.length-1];
+        if(prev&&prev.role==="user"&&m.role==="user"&&prev.content===m.content)continue;
+        clean.push(m);
+      }
+      while(clean.length&&clean[clean.length-1].role==="user")clean.pop();
+      chatHistory.push(...clean);
+    }
     if(data.chatMem){
       chatMem.kb=data.chatMem.kb||null;
       chatMem.asked=Array.isArray(data.chatMem.asked)?data.chatMem.asked.slice(-4):[];
@@ -1728,6 +1739,7 @@ function send(){
   }
   // 自定义接口优先
   if(llmCfg().model){
+    routeInd.innerHTML=`路由：<b>模型</b>`;
     const thinking=addMsg("正在调用模型…","bot",{src:"模型："+llmCfg().model,transient:true});
     askLLM(t,mode).then(txt=>{
       thinking.remove();
@@ -1736,24 +1748,28 @@ function send(){
     }).catch(err=>{
       thinking.remove();
       chatHistory.push({role:"user",content:t});
-      addMsg("模型调用失败："+err.message+"。上面是规则引擎的回答。","bot",{src:"模型接口错误"});
+      addMsg("（自定义模型调用失败："+err.message+"，本条由本地规则引擎回答。）","bot",{src:"本地规则引擎"});
+      const res=answer(t,mode);
+      routeInd.innerHTML=`路由：<b>${res.route}（模型回退）</b>`;
+      chatHistory.push({role:"assistant",content:res.text});
+      addMsg(res.text,"bot",res);
     });
     return;
   }
   // 云端模型：只有用户明确勾选“使用云端大模型（消耗积分）”才调用
   if(useCloud&&cloudModel){
-    chatHistory.push({role:"user",content:t});
     const srcLabel="模型："+(cloudModel.name||cloudModel.id);
     const bubble=addMsg("正在生成…", "bot", {src:srcLabel,transient:true});
     let acc="";
-    cloudAsk(t,mode,c=>{acc+=c;bubble.innerHTML=escapeHtml(acc);chatBody.scrollTop=chatBody.scrollHeight;}).then(txt=>{
-      chatHistory.push({role:"assistant",content:txt});
-      bubble.innerHTML=escapeHtml(txt)+'<span class="src">模型：'+escapeHtml(cloudModel.name||cloudModel.id)+"</span>";
+    cloudAsk(t,mode,c=>{acc+=c;bubble.innerHTML=_renderMath(acc).html;chatBody.scrollTop=chatBody.scrollHeight;}).then(txt=>{
+      chatHistory.push({role:"user",content:t},{role:"assistant",content:txt});
+      bubble.innerHTML=mathHtml(txt)+'<span class="src">'+escapeHtml(srcLabel)+"</span>";
       bubble._rec.text=txt;bubble._rec.src=srcLabel;bubble._rec.transient=false;
       chatBody.scrollTop=chatBody.scrollHeight;
       saveChat();
     }).catch(e=>{
       const errTxt=llmErrorText(e);
+      chatHistory.push({role:"user",content:t});
       bubble.innerHTML=escapeHtml(errTxt)+'<span class="src">模型接口错误</span>';
       bubble._rec.text=errTxt;bubble._rec.src="模型接口错误";bubble._rec.transient=false;
       saveChat();
@@ -1765,7 +1781,7 @@ function send(){
   const res=answer(t,mode);
   routeInd.innerHTML=`路由：<b>${res.route}</b>`;
   setTimeout(()=>addMsg(res.text,"bot",res),180);
-  chatHistory.push({role:"user",content:t});
+  chatHistory.push({role:"user",content:t},{role:"assistant",content:res.text});
   if(useCloud&&!cloudModel&&!llmCfg().model)addMsg("（云端模型暂不可用，本条由本地规则引擎回答，不消耗积分。）","bot",{src:"本地规则引擎"});
 }
 sendBtn.onclick=send;
