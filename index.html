@@ -163,6 +163,8 @@ body.chat-open .main{max-width:none;padding:0}
 .msg.bot.hint{background:var(--accent-soft);border-color:var(--accent)}
 .msg .ladder{display:inline-block;font-family:var(--mono);font-size:var(--fs-xs);padding:1px 6px;border-radius:var(--r);background:var(--ink);color:var(--paper);margin-right:6px;vertical-align:middle}
 .msg.user .ladder{background:rgba(255,255,255,.22);color:inherit}
+.skip-type{display:inline-block;margin-left:8px;font-family:var(--mono);font-size:var(--fs-xs);color:var(--accent);cursor:pointer;opacity:.85;user-select:none;vertical-align:baseline}
+.skip-type:hover{opacity:1;text-decoration:underline}
 .chat-foot{border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;align-items:flex-end;background:var(--paper)}
 .chat-foot textarea{
   flex:1;resize:none;border:1px solid var(--line-2);border-radius:var(--r-md);
@@ -1014,23 +1016,52 @@ function route(text){
 
 // 知识库匹配：按主题词命中打分，主题词越靠条目开头越相关
 const TOPICS=["子集","交集","并集","补集","充分","必要","量词","命题","单调","奇偶","定义域","值域","二次函数","不等式","基本不等式","判别式","恒成立","指数","对数","换底","反函数","三角","诱导","象限","特殊角","平面向量","数量积","夹角","垂直","复数","共轭","立体","表面积","体积","概率","古典","独立","统计","众数","中位数","平均数","方差","标准差","百分位","分层","数列","等差","等比","前n项和","通项","导数","极值","最值","切线","圆","直线","斜率","圆锥","椭圆","双曲线","抛物线","焦点","离心率","渐近线","计数","排列","组合","二项式","随机变量","分布","期望","回归","相关系数","残差"];
+/* 字符 2-gram 相似度召回：不依赖大模型，覆盖"换个问法"的知识点查询 */
+const _KB_GRAMS=new Map();
+function _kbGrams(s){
+  let v=_KB_GRAMS.get(s);if(v)return v;
+  const t=String(s||"").toLowerCase().replace(/[\s，。？！、：；（）()【】\[\]"'“”‘’·,.:;?!$`\\|]/g,"");
+  const g=new Set();
+  for(let i=0;i<t.length-1;i++)g.add(t.substr(i,2));
+  v={g,n:t.length};if(_KB_GRAMS.size>2000)_KB_GRAMS.clear();_KB_GRAMS.set(s,v);return v;
+}
+function kbSimilar(text){
+  const qText=String(text||"").replace(/请问|一下|怎么|为什么|是什么|如何|告诉我|讲解|说明|能不能|可以吗|帮我|这个|那个|麻烦|详细|一下下/g,"");
+  const q=_kbGrams(qText);
+  if(q.g.size<2)return null;
+  let best=null,bs=0;
+  for(const it of getKB()){
+    const k=_kbGrams(it.q);
+    let inter=0;
+    for(const x of q.g)if(k.g.has(x))inter++;
+    if(inter<2)continue;
+    const dice=2*inter/(q.g.size+k.g.size);
+    if(dice>bs){bs=dice;best=it;}
+  }
+  return bs>=0.26?{it:best,score:bs}:null;
+}
 function matchKB(text){
   let best=null,bs=0;
   const wantsDef=/什么是|定义|含义|是什么|性质/.test(text);
+  const qGrams=_kbGrams(text.replace(/请问|一下|怎么|为什么|是什么|什么是|如何|告诉我|讲解|说明|能不能|可以吗|帮我|这个|那个|麻烦|详细|含义|意思|吗|呢/g,""));
   for(const it of getKB()){
     let s=0;
     for(const tp of TOPICS){
       if(!text.includes(tp))continue;
       const p=it.q.indexOf(tp);
-      if(p>=0) s+=4+Math.max(0,3-Math.floor(p/3));
+      if(p>=0) s+=5+Math.max(0,3-Math.floor(p/3));
     }
-    // 问"是什么/定义"时，定义型条目优先
-    if(wantsDef&&/定义|是什么|概念|含义/.test(it.q)) s+=3;
-    const qk=it.q.replace(/[，。？]/g,"");
-    for(let i=0;i<qk.length-1;i++){ if(text.includes(qk.substr(i,2))) s+=0.4; }
+    // 重合 2-gram 去重计数，避免长条目靠套话刷分
+    const kGrams=_kbGrams(it.q);
+    let inter=0;for(const g of qGrams.g)if(kGrams.g.has(g))inter++;
+    s+=Math.min(2.5,inter*0.35);
+    // 问"是什么/定义"时，定义型条目优先（需与问题核心确有重合）
+    if(wantsDef&&inter>=1&&/定义|是什么|概念|含义/.test(it.q)) s+=1.5;
     if(s>bs){bs=s;best=it;}
   }
-  return bs>=4?best:null;
+  if(bs>=5)return best;
+  const sim=kbSimilar(text);
+  return sim?sim.it:null;
 }
 // 展示用出处去掉来源标注
 function cleanSrc(s){return String(s||"").replace(/（据ima）/g,"").replace(/^ima·/,"");}
@@ -1258,7 +1289,9 @@ function addMsg(text, who, extra){
     return d;
   }
   const toks=_typeTokens(String(text));
-  const step=Math.min(20,Math.max(4,Math.round(1800/Math.max(1,toks.length))));
+  // 匀速约 35 字/秒；长回复总时长封顶 4 秒
+  const step=Math.max(10,Math.min(29,Math.round(4000/Math.max(1,toks.length))));
+  const skipHtml='<span class="skip-type" data-skip="1">跳过 ›</span>';
   let idx=0,timer=null;
   function finish(){
     if(timer){clearTimeout(timer);timer=null;}
@@ -1269,12 +1302,12 @@ function addMsg(text, who, extra){
     if(!transient)saveChat();
   }
   d._finishTypewriter=finish;
-  d.onclick=()=>{if(d._finishTypewriter)d._finishTypewriter();};
+  d.onclick=e=>{if(e&&e.target&&e.target.dataset&&e.target.dataset.skip==="1"&&e.stopPropagation)e.stopPropagation();if(d._finishTypewriter)d._finishTypewriter();};
   d.innerHTML=head;
   function tick(){
     if(!d.isConnected){d._finishTypewriter=null;return;}
     idx=Math.min(toks.length,idx+1);
-    d.innerHTML=head+_renderMath(toks.slice(0,idx).join("")).html;
+    d.innerHTML=head+_renderMath(toks.slice(0,idx).join("")).html+(idx<toks.length?skipHtml:"");
     chatBody.scrollTop=chatBody.scrollHeight;
     if(idx>=toks.length){finish();return;}
     timer=setTimeout(tick,step);
@@ -1395,7 +1428,7 @@ function _renderMath(str){
     try{return {html:katex.renderToString(str,{throwOnError:true,displayMode:false,strict:"ignore"}),ok:true};}
     catch(e){return {html:escapeHtml(str),ok:false};}
   }
-  let out="",i=0;
+  let out="",i=0,innerErr=false;
   try{
     while(i<str.length){
       const c=str[i];
@@ -1412,13 +1445,13 @@ function _renderMath(str){
       if(end<0){out+=escapeHtml(str.slice(i));break;}
       const tex=str.slice(i+delim.length,end);
       try{out+=katex.renderToString(tex,{throwOnError:true,displayMode:display,strict:"ignore"});}
-      catch(e){out+=escapeHtml(tex);}
+      catch(e){innerErr=true;out+=escapeHtml(tex);}
       i=end+delim.length;
     }
   }catch(e){
     return {html:escapeHtml(str),ok:false};
   }
-  return {html:out,ok:true};
+  return {html:out,ok:!innerErr};
 }
 /* 同一字段只渲染一遍：校验与渲染共用一次结果 */
 function _field(str){
@@ -2788,7 +2821,8 @@ function setupCanvas(){
 }
 
 /* 表达式解析（递归下降，不再用 new Function）：支持隐式乘法、^ 右结合、一元负号、常用函数 */
-function tokenizeExpr(src){
+function tokenizeExpr(src,varName){
+  varName=varName||"x";
   let s=String(src)
     .replace(/[×·]/g,"*").replace(/÷/g,"/")
     .replace(/[−－]/g,"-").replace(/＋/g,"+")
@@ -2810,7 +2844,7 @@ function tokenizeExpr(src){
     }else if(/[a-zA-Z_]/.test(c)){
       let j=i;while(j<s.length&&/[a-zA-Z_0-9]/.test(s[j]))j++;
       const name=s.slice(i,j).toLowerCase();
-      if(name==="x")tokens.push({t:"var"});
+      if(name===varName)tokens.push({t:"var"});
       else if(name==="pi")tokens.push({t:"const",v:Math.PI});
       else if(name==="e")tokens.push({t:"const",v:Math.E});
       else if(funcs.has(name))tokens.push({t:"func",v:name});
@@ -2837,12 +2871,12 @@ function makeMathFunc(name){
     default:throw new Error("不支持的函数："+name);
   }
 }
-function compileExpr(raw){
+function compileExpr(raw,varName){
   const exprs=String(raw).split(/[;；]/).map(s=>s.trim()).filter(Boolean);
   if(!exprs.length)throw new Error("表达式为空");
   const fns=[];
   for(const ex of exprs){
-    const tokens=tokenizeExpr(ex);
+    const tokens=tokenizeExpr(ex,varName);
     let pos=0;
     const peek=()=>tokens[pos];
     const eat=type=>{const tk=tokens[pos];if(!tk||tk.t!==type)throw new Error("表达式不完整或括号不匹配");pos++;return tk;};
@@ -2904,6 +2938,47 @@ function compileExpr(raw){
     fns.push({fn,raw:ex});
   }
   return fns;
+}
+/* 比较条件编译：支持 x<0、x>=1、t<=pi 等，用于分段函数 */
+function compileCond(cond,varName){
+  const s=String(cond||"").replace(/\s+/g,"").replace(/≤/g,"<=").replace(/≥/g,">=").replace(/≠/g,"!=").replace(/=/g,"=");
+  const m=/^(.+?)(<=|>=|==|!=|<|>)(.+)$/.exec(s);
+  if(!m)throw new Error("条件写法有误："+cond+"（例如 x<0、x>=1）");
+  const a=compileExpr(m[1],varName)[0].fn,b=compileExpr(m[3],varName)[0].fn,op=m[2];
+  return v=>{
+    const l=a(v),r=b(v);
+    if(op==="<")return l<r;if(op==="<=")return l<=r;
+    if(op===">")return l>r;if(op===">=")return l>=r;
+    if(op==="==")return Math.abs(l-r)<1e-9;
+    return Math.abs(l-r)>=1e-9;
+  };
+}
+/* 统一入口：分段函数 {表达式,条件; ...}、参数方程 x=...,y=...、普通 y=f(x) */
+function compilePlot(raw){
+  const s=String(raw||"").trim();
+  if(/^\{[\s\S]*\}$/.test(s)){
+    const body=s.slice(1,-1).trim();
+    const parts=body.split(/[;；]/).map(x=>x.trim()).filter(Boolean);
+    if(!parts.length)throw new Error("分段函数为空");
+    const branches=[];
+    for(const p of parts){
+      const seg=p.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+      if(seg.length>2)throw new Error("每段格式应为「表达式,条件」，如 x^2,x<0");
+      const fn=compileExpr(seg[0],"x")[0].fn;
+      const test=seg.length===2?compileCond(seg[1],"x"):()=>true;
+      branches.push({fn,test});
+    }
+    if(!branches[branches.length-1].test(0)&&!branches.some(b=>b.test===true)){
+      // 无默认分支也允许，未覆盖区间留空
+    }
+    return [{kind:"piecewise",branches,raw:s}];
+  }
+  const pm=/^\s*x\s*=\s*(.+?)\s*[,，]\s*y\s*=\s*(.+?)\s*$/.exec(s);
+  if(pm){
+    const fx=compileExpr(pm[1],"t")[0].fn,fy=compileExpr(pm[2],"t")[0].fn;
+    return [{kind:"param",fx,fy,raw:s}];
+  }
+  return compileExpr(s).map(o=>({kind:"func",fn:o.fn,raw:o.raw}));
 }
 /* 画布配色统一从 CSS 变量读取，与页面同一套色板；最多 4 条曲线循环取色 */
 function plotCssVar(name,fallback){
@@ -2972,7 +3047,8 @@ function renderPlotFnList(fns){
     const draft=i<plotExprs.length?"":'<span class="gg-fn-draft">预览</span>';
     const del=i<plotExprs.length?'<button type="button" class="gg-fn-del" data-i="'+i+'" title="删除这个函数">×</button>':"";
     const dotColors=plotColors();
-    return '<div class="gg-fn"><span class="gg-dot" style="background:'+dotColors[i%dotColors.length]+'"></span><b>'+name+'(x) =</b><span class="gg-fn-expr">'+plotExprHtml(f.raw)+'</span>'+draft+del+'</div>';
+    const lhs=f.kind==="param"?"(x, y) =":f.kind==="piecewise"?name+"(x) =":name+"(x) =";
+    return '<div class="gg-fn"><span class="gg-dot" style="background:'+dotColors[i%dotColors.length]+'"></span><b>'+lhs+'</b><span class="gg-fn-expr">'+plotExprHtml(f.raw)+'</span>'+draft+del+'</div>';
   }).join("");
 }
 function paintPlot(){
@@ -3038,16 +3114,32 @@ function paintPlot(){
   const colors=plotColors();
   fns.forEach((f,k)=>{
     ctx.strokeStyle=colors[k%colors.length];ctx.lineWidth=2.2;ctx.lineJoin="round";ctx.lineCap="round";
-    ctx.beginPath();let pen=false,lastPy=0;
-    for(let px=0;px<=w;px++){
-      const x=cx+(px-w/2)/scale;
-      let y;try{y=f.fn(x);}catch(e){pen=false;continue;}
-      if(typeof y!=="number"||!isFinite(y)){pen=false;continue;}
-      const py=h/2-(y-cy)*scale;
-      if(py<-h||py>h*2){pen=false;continue;}
-      if(pen&&Math.abs(py-lastPy)>h*1.2)pen=false;
-      if(!pen){ctx.moveTo(px,py);pen=true;}else ctx.lineTo(px,py);
-      lastPy=py;
+    ctx.beginPath();let pen=false,lastPy=0,lastPx=0,lastBranch=-1;
+    if(f.kind==="param"){
+      for(let t=-15;t<=15;t+=0.01){
+        let x,y;try{x=f.fx(t);y=f.fy(t);}catch(e){pen=false;continue;}
+        if(typeof x!=="number"||typeof y!=="number"||!isFinite(x)||!isFinite(y)){pen=false;continue;}
+        const px=xOf(x),py=yOf(y);
+        if(px<-w||px>w*2||py<-h||py>h*2){pen=false;continue;}
+        if(pen&&Math.hypot(px-lastPx,py-lastPy)>h*0.8)pen=false;
+        if(!pen){ctx.moveTo(px,py);pen=true;}else ctx.lineTo(px,py);
+        lastPx=px;lastPy=py;
+      }
+    }else{
+      const evalY=f.kind==="piecewise"
+        ? x=>{for(let bi=0;bi<f.branches.length;bi++)if(f.branches[bi].test(x))return {y:f.branches[bi].fn(x),bi};return {y:NaN,bi:-1};}
+        : x=>({y:f.fn(x),bi:0});
+      for(let px=0;px<=w;px++){
+        const x=cx+(px-w/2)/scale;
+        let r;try{r=evalY(x);}catch(e){pen=false;continue;}
+        const y=r.y;
+        if(typeof y!=="number"||!isFinite(y)){pen=false;continue;}
+        const py=h/2-(y-cy)*scale;
+        if(py<-h||py>h*2){pen=false;continue;}
+        if(pen&&(Math.abs(py-lastPy)>h*1.2||r.bi!==lastBranch))pen=false;
+        if(!pen){ctx.moveTo(px,py);pen=true;}else ctx.lineTo(px,py);
+        lastPy=py;lastBranch=r.bi;
+      }
     }
     ctx.stroke();
   });
@@ -3067,13 +3159,13 @@ function drawPlot(){
   const raw=document.getElementById("plotExpr").value.trim();
   let draft=[];
   if(raw){
-    try{draft=compileExpr(raw).map(f=>String(f.raw).trim());}
-    catch(err){plotErr("表达式无法解析："+err.message+"。支持 x^2、sin(x)、2^x、log(x)、abs(x) 等。");draft=[];}
+    try{draft=compilePlot(raw).map(f=>String(f.raw).trim());}
+    catch(err){plotErr("表达式无法解析："+err.message+"。支持 x^2、sin(x)、分段 {x^2,x<0; 2x,x>=0}、参数 x=cos(t),y=sin(t)。");draft=[];}
   }
   const all=plotExprs.concat(draft);
   let fns=[];
   if(all.length){
-    try{fns=compileExpr(all.join(";"));}
+    try{fns=[].concat.apply([],all.map(r=>compilePlot(r)));}
     catch(err){plotErr("表达式无法解析："+err.message);fns=[];}
   }
   plotData=fns;
@@ -3086,8 +3178,8 @@ function addPlotExpr(){
   const raw=inp.value.trim();
   if(!raw){drawPlot();inp.focus();return;}
   let fns;
-  try{fns=compileExpr(raw);}
-  catch(err){plotErr("表达式无法解析："+err.message+"。支持 x^2、sin(x)、2^x、log(x)、abs(x) 等。");return;}
+  try{fns=compilePlot(raw);}
+  catch(err){plotErr("表达式无法解析："+err.message+"。支持 x^2、sin(x)、分段 {x^2,x<0; 2x,x>=0}、参数 x=cos(t),y=sin(t)。");return;}
   fns.forEach(f=>{const r=String(f.raw).trim();if(r&&!plotExprs.includes(r))plotExprs.push(r);});
   inp.value="";
   drawPlot();
