@@ -22,7 +22,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = HERE                             # 前端页面与本服务同源，线上用相对路径 /api 即可
 DATA = os.path.join(HERE, "data")
 sys.path.insert(0, os.path.join(HERE, "tools"))
-from latex_util import latex_to_text, safe_truncate  # noqa: E402
+try:
+    from latex_util import latex_to_text, safe_truncate  # noqa: E402
+except ImportError:
+    # 精简部署（如 Pages 仓库）可能不带 tools/，这里给出可用兜底，保证服务能启动
+    _SYM = {
+        "geq": "≥", "geqslant": "≥", "leq": "≤", "leqslant": "≤",
+        "neq": "≠", "times": "×", "cdot": "·", "div": "÷", "pm": "±",
+        "infty": "∞", "pi": "π", "in": "∈", "notin": "∉",
+        "subset": "⊂", "supset": "⊃", "cup": "∪", "cap": "∩",
+        "alpha": "α", "beta": "β", "gamma": "γ", "theta": "θ", "lambda": "λ",
+        "Rightarrow": "⇒", "rightarrow": "→", "to": "→", "sqrt": "√",
+    }
+
+    def latex_to_text(s):
+        t = re.sub(r"\\([A-Za-z]+)", lambda m: _SYM.get(m.group(1), ""), str(s or ""))
+        return t.replace("{", "").replace("}", "").replace("$", "").replace("^", "^").strip()
+
+    def safe_truncate(s, n):
+        t = str(s or "")
+        return t if len(t) <= n else t[:n].rstrip() + "…"
 KB_FILE = os.path.join(DATA, "kb.json")
 QUIZ_FILE = os.path.join(DATA, "quiz.json")
 TOKEN_FILE = os.path.join(DATA, "admin_token.txt")
