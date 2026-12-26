@@ -31,11 +31,10 @@ python server.py
 
 | 路径 | 说明 |
 |---|---|
-| `index.html` / `math-companion.html` | 单文件原生 JS 前端（两处内容相同） |
+| `index.html` | 单文件原生 JS 前端（即 `math-backend/math-companion.html`） |
 | `server.py` | Python 标准库 HTTP 后端 |
 | `data/kb.json` | 811 条知识点，按「课本·第N章」分类 |
 | `data/quiz.json` | 1576 道题，含 LaTeX 字段 |
 | `vendor/` | 本地 KaTeX 样式、脚本与字体 |
-| `tools/` | 数据清洗、查重、LaTeX 修复等脚本 |
 | `math-companion-config.yaml` | 项目配置说明 |
 | `DESIGN.md` | 界面设计规范 |
